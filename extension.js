@@ -350,7 +350,7 @@ class ClaudeUsageIndicator extends PanelMenu.Button {
         }
     }
 
-    _refreshOwnToken() {
+    _refreshOwnToken(isRetry = false) {
         const refreshToken = this._settings.get_string('refresh-token');
         if (!refreshToken) {
             this._fetching = false;
@@ -385,6 +385,14 @@ class ClaudeUsageIndicator extends PanelMenu.Button {
                 this._settings.set_int64('expires-at', Date.now() + (resp.expires_in ?? 28800) * 1000);
                 this._fetchUsage(resp.access_token);
             } catch (e) {
+                // Same stale pooled connection as in _fetchUsage, but only
+                // retry when nothing was received (status_code 0): once the
+                // server has answered, the refresh token may already be
+                // rotated and resending it would burn it.
+                if (!isRetry && message.status_code === 0) {
+                    this._refreshOwnToken(true);
+                    return;
+                }
                 console.error('Claude Usage: Token refresh failed:', e.message);
                 this._fetching = false;
                 this._setErrorState('Error');
@@ -427,7 +435,7 @@ class ClaudeUsageIndicator extends PanelMenu.Button {
         });
     }
 
-    _fetchUsage(token) {
+    _fetchUsage(token, isRetry = false) {
         const message = Soup.Message.new('GET', API_URL);
         message.request_headers.append('Authorization', `Bearer ${token}`);
         message.request_headers.append('anthropic-beta', 'oauth-2025-04-20');
@@ -456,6 +464,14 @@ class ClaudeUsageIndicator extends PanelMenu.Button {
                     this._updateDisplay(data);
                     this._fetching = false;
                 } catch (e) {
+                    // libsoup keeps connections pooled between polls; when the
+                    // server has already closed one, reusing it fails instantly
+                    // with "Socket I/O timed out". Retrying drops the stale
+                    // connection and opens a fresh one.
+                    if (!isRetry) {
+                        this._fetchUsage(token, true);
+                        return;
+                    }
                     console.error('Claude Usage: Failed to fetch usage:', e.message);
                     this._fetching = false;
                     this._setErrorState('Error');
